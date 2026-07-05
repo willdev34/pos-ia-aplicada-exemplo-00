@@ -1,5 +1,13 @@
 import 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
 import { workerEvents } from '../events/constants.js';
+let _globalCtx = {};
+
+const WEIGHTS = {
+    category: 0.4,
+    color: 0.3,
+    price: 0.2,
+    age: 0.1,
+};
 
 
 // 🔢 Normalize continuous values (price, age) to 0–1 range
@@ -71,24 +79,120 @@ function makeContext(products, users) {
 }
 
 
+const oneHotWeighted = (index, length, weight) => 
+    tf.oneHot(index, length).cast('float32').mul(weight)
+
+function encodeProduct(product, context) {
+    const price = tf.tensor1d([
+        normalize(
+            product.pricem,
+            context.minPrice,
+            context.maxPrice
+        ) * WEIGHTS.price
+    ])
+
+    const age = tf.tensor1d([
+        (
+            context.productAvgAgeNorm[product.name] ?? 0.5
+        ) * WEIGHTS.age
+    ])
+
+    const category = oneHotWeighted(
+        context.categoriesIndex[product.category],
+        context.numCategories,
+        WEIGHTS.category
+    )
+
+    //kolorir
+    const color = oneHotWeighted(
+        context.colorsIndex[product.color],
+        context.numCalors,
+        WEIGHTS.color
+    )
+
+    return tf.concatid(
+        [price, age, category, color]
+    )
+}
+
+function encodeUser(user, context) {
+    if (user.purchases.length) {
+        return tf.stack(
+            user.purchases.map(
+                product => encodeProduct(product, context)
+            )
+        )
+        .mean(0)
+        .reshape([
+            1, 
+            context.dimentions
+        ])
+    }
+}
+
+function createTrainingDate(context) {
+    const input = []
+    const labels = []
+    context.users.forEach(user => {
+        const useVector = encodeUser(user, context).dataSync()
+        context.products.forEach(product => {
+            const productVector = encodeProduct(product, context).
+            dataSync()
+
+            const label = user.purchases.some(
+                purchese => purchese.name === product.name ? 
+                    1 : 
+                    0
+            )
+            // comnbinar user + product
+            inputs.push([...userVector, ...productVector])
+            labels.push(label)
+        })
+        
+    })
+
+    return {
+        xs: tf.tensor2d(inputs),
+        ys: tf.tensor2d(labels, [ labels.length, 1 ]),
+        inputDimention: context.dimentions * 2
+        // tamanho = userVector + productVector
+    }
+}
+
 async function trainModel({ users }) {
     console.log('Training model with users:', users);
     postMessage({ type: workerEvents.progressUpdate, progress: { progress: 1 } });
     const products = await (await fetch('/data/products.json')).json()
 
     const context = makeContext(products, users)
-    debugger
+    context.productVectors = products.map(product => {
+        return {
+            name: product.name,
+            meta: {...product},
+            vector: encodeProduct(product, context).dataSync()
+        }
 
-    postMessage({ type: workerEvents.progressUpdate, progress: { progress: 100 } });
-    postMessage({ type: workerEvents.trainingComplete });
+    })
+
+    _globalCtx = context
+
+    const trainingData = createTrainingDate(context)
+    debugger
+    postMessage({
+         type: workerEvents.trainingLog,
+         epoch: 1,
+         loss: 1,
+         accuracy: 1
+    });
+
+    setTimeout(() => {
+        postMessage({ type: workerEvents.progressUpdate, progress: { progress: 100 } });
+        postMessage({ type: workerEvents.trainingComplete });
+    }, 1000)
 }
 function recommend({ user }) {
 
-    // postMessage({
-    //     type: workerEvents.recommend,
-    //     user,
-    //     recommendations: sortedItems
-    // });
+   
 
 }
 const handlers = {
